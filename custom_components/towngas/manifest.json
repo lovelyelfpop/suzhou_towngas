@@ -6,5 +6,5 @@
   "documentation": "https://github.com/lovelyelfpop/suzhou_towngas",
   "iot_class": "cloud_polling",
   "integration_type": "service",
-  "version": "0.5.1"
+  "version": "0.5.2"
 }

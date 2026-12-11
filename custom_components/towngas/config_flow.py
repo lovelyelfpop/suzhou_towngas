@@ -73,15 +73,18 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             org_code = user_input[CONF_ORG_CODE].strip().upper()
             subs_code = user_input[CONF_SUBS_CODE].strip()
+            refresh_token = user_input.get(CONF_REFRESH_TOKEN, "").strip()
             if not org_code or not subs_code:
                 errors["base"] = "invalid_account"
-            else:
+            if not refresh_token:
+                errors[CONF_REFRESH_TOKEN] = "refresh_token_required"
+            if not errors:
                 account_name = user_input.get(CONF_ACCOUNT_NAME, "").strip()
                 try:
                     client = await _validate_input(
                         self.hass,
                         access_token=user_input[CONF_ACCESS_TOKEN],
-                        refresh_token=user_input.get(CONF_REFRESH_TOKEN, ""),
+                        refresh_token=refresh_token,
                         org_code=org_code,
                         subs_code=subs_code,
                         account_name=account_name,
@@ -120,7 +123,7 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_ACCESS_TOKEN): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
-                vol.Optional(CONF_REFRESH_TOKEN, default=""): TextSelector(
+                vol.Required(CONF_REFRESH_TOKEN): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(CONF_ACCOUNT_NAME, default=""): str,
@@ -146,39 +149,43 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
 
         if user_input is not None:
-            try:
-                client = await _validate_input(
-                    self.hass,
-                    access_token=user_input[CONF_ACCESS_TOKEN],
-                    refresh_token=user_input.get(CONF_REFRESH_TOKEN, ""),
-                    org_code=entry.data[CONF_ORG_CODE],
-                    subs_code=entry.data[CONF_SUBS_CODE],
-                    account_name=entry.data.get(CONF_ACCOUNT_NAME, ""),
-                )
-            except TowngasAuthError:
-                errors["base"] = "invalid_auth"
-            except TowngasConnectionError:
-                errors["base"] = "cannot_connect"
-            except TowngasApiError:
-                errors["base"] = "api_error"
+            refresh_token = user_input.get(CONF_REFRESH_TOKEN, "").strip()
+            if not refresh_token:
+                errors[CONF_REFRESH_TOKEN] = "refresh_token_required"
             else:
-                self.hass.config_entries.async_update_entry(
-                    entry,
-                    data={
-                        **entry.data,
-                        CONF_ACCESS_TOKEN: client.access_token,
-                        CONF_REFRESH_TOKEN: client.refresh_token,
-                    },
-                )
-                await self.hass.config_entries.async_reload(entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
+                try:
+                    client = await _validate_input(
+                        self.hass,
+                        access_token=user_input[CONF_ACCESS_TOKEN],
+                        refresh_token=refresh_token,
+                        org_code=entry.data[CONF_ORG_CODE],
+                        subs_code=entry.data[CONF_SUBS_CODE],
+                        account_name=entry.data.get(CONF_ACCOUNT_NAME, ""),
+                    )
+                except TowngasAuthError:
+                    errors["base"] = "invalid_auth"
+                except TowngasConnectionError:
+                    errors["base"] = "cannot_connect"
+                except TowngasApiError:
+                    errors["base"] = "api_error"
+                else:
+                    self.hass.config_entries.async_update_entry(
+                        entry,
+                        data={
+                            **entry.data,
+                            CONF_ACCESS_TOKEN: client.access_token,
+                            CONF_REFRESH_TOKEN: client.refresh_token,
+                        },
+                    )
+                    await self.hass.config_entries.async_reload(entry.entry_id)
+                    return self.async_abort(reason="reauth_successful")
 
         schema = vol.Schema(
             {
                 vol.Required(CONF_ACCESS_TOKEN): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
-                vol.Optional(
+                vol.Required(
                     CONF_REFRESH_TOKEN,
                     default=entry.data.get(CONF_REFRESH_TOKEN, ""),
                 ): TextSelector(

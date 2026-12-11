@@ -40,7 +40,7 @@
    }
    ```
 
-5. 将完整的 `token` JSON（或单独的 `access_token`）粘贴到集成配置中。
+5. 将 `access_token` 和 `refresh_token` 分别粘贴到集成配置中。两项令牌均为必填。
 6. 填写公司代码和户号。公司代码默认是 `SU0105`，代表苏州。户号在登录成功后可以在页面上或地址栏url上看到
 
 
@@ -81,7 +81,7 @@ content: |
 
 `access_token` 是短期的 opaque token，无法从令牌内容读取固定有效期。access token 过期后，集成会使用配置中的 `refresh_token` 自动换取新令牌。
 
-如果刷新令牌本身失效，Home Assistant 会显示“需要重新认证”。重新登录官网并粘贴新的完整 `token` JSON 即可。
+如果刷新令牌本身失效，Home Assistant 会显示“需要重新认证”。重新登录官网后，必须同时粘贴新的 `access_token` 和 `refresh_token`。
 
 安全提示：访问令牌等同账户登录凭证。请勿提交到 Git、公开截图或日志中。诊断信息会自动隐藏令牌和户号。
 

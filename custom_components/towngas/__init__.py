@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import TowngasApiClient
@@ -36,6 +37,9 @@ type TowngasConfigEntry = ConfigEntry[TowngasRuntimeData]
 
 async def async_setup_entry(hass: HomeAssistant, entry: TowngasConfigEntry) -> bool:
     """Set up Towngas from a config entry."""
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN, "").strip()
+    if not refresh_token:
+        raise ConfigEntryAuthFailed("A Towngas refresh token is required")
 
     async def _store_refreshed_tokens(access_token: str, refresh_token: str) -> None:
         hass.config_entries.async_update_entry(
@@ -50,7 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TowngasConfigEntry) -> b
     client = TowngasApiClient(
         session=async_get_clientsession(hass),
         access_token=entry.data[CONF_ACCESS_TOKEN],
-        refresh_token=entry.data.get(CONF_REFRESH_TOKEN, ""),
+        refresh_token=refresh_token,
         org_code=entry.data[CONF_ORG_CODE],
         subs_code=entry.data[CONF_SUBS_CODE],
         account_name=entry.data.get(CONF_ACCOUNT_NAME, ""),
