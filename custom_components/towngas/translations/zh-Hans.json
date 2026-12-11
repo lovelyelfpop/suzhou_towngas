@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接港华燃气",
+        "description": "先登录网上营业厅，再复制浏览器本地存储中名为 `token` 的完整内容（也可只填 access_token）。然后填写公司代码和户号。",
+        "data": {
+          "org_code": "公司代码",
+          "subs_code": "户号",
+          "access_token": "访问令牌 access_token",
+          "refresh_token": "刷新令牌 refresh_token（可选）",
+          "account_name": "账户别名（可选）"
+        },
+        "data_description": {
+          "org_code": "公司代码默认使用 SU0105。",
+          "subs_code": "网上营业厅账户详情页中显示的燃气户号。",
+          "access_token": "令牌等同登录凭证，请勿公开分享。",
+          "refresh_token": "提供后可尝试自动续期，官网不保证刷新接口长期可用。",
+          "account_name": "用于在 Home Assistant 中区分多个燃气户号。"
+        }
+      },
+      "reauth_confirm": {
+        "title": "重新连接 {name}",
+        "description": "户号 {account} 的访问令牌已失效。请重新登录官网并粘贴新的令牌。",
+        "data": {
+          "access_token": "新的访问令牌 access_token",
+          "refresh_token": "刷新令牌 refresh_token（可选）"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "访问令牌无效、已过期，或粘贴的 token 内容不完整。",
+      "cannot_connect": "无法连接港华燃气网上营业厅。",
+      "invalid_account": "公司代码和户号不能为空。",
+      "api_error": "网上营业厅返回错误，请稍后重试。"
+    },
+    "abort": {
+      "already_configured": "该燃气户号已经配置。",
+      "reauth_successful": "重新认证成功。"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "account_balance": {
+        "name": "账户余额"
+      },
+      "arrears": {
+        "name": "欠费金额"
+      },
+      "latest_bill": {
+        "name": "最新账单"
+      },
+      "bill_history": {
+        "name": "历史账单"
+      },
+      "previous_gas_usage": {
+        "name": "上期燃气用量"
+      },
+      "previous_gas_cost": {
+        "name": "上期燃气费用"
+      },
+      "previous_gas_unit_price": {
+        "name": "上期燃气单价"
+      }
+    }
+  }
+}

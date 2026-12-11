@@ -1,0 +1,27 @@
+{
+  "entity": {
+    "sensor": {
+      "account_balance": {
+        "default": "mdi:wallet"
+      },
+      "arrears": {
+        "default": "mdi:cash-clock"
+      },
+      "latest_bill": {
+        "default": "mdi:receipt-text-clock-outline"
+      },
+      "bill_history": {
+        "default": "mdi:history"
+      },
+      "previous_gas_usage": {
+        "default": "mdi:gas-cylinder"
+      },
+      "previous_gas_cost": {
+        "default": "mdi:cash"
+      },
+      "previous_gas_unit_price": {
+        "default": "mdi:tag-outline"
+      }
+    }
+  }
+}

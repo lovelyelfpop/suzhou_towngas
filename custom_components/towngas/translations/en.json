@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Towngas",
+        "description": "Log in to the portal, then copy the browser's local-storage entry named `token` (or just its `access_token`). Enter the company code and account number.",
+        "data": {
+          "org_code": "Company code",
+          "subs_code": "Account number",
+          "access_token": "Access token",
+          "refresh_token": "Refresh token (optional)",
+          "account_name": "Account alias (optional)"
+        },
+        "data_description": {
+          "org_code": "The company code defaults to SU0105.",
+          "subs_code": "The gas account number shown in the web portal.",
+          "access_token": "The token works like a login credential. Keep it private.",
+          "refresh_token": "Used to attempt automatic token renewal when available.",
+          "account_name": "Helps distinguish multiple gas accounts in Home Assistant."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect {name}",
+        "description": "The token for account {account} has expired. Log in again and paste a new token.",
+        "data": {
+          "access_token": "New access token",
+          "refresh_token": "Refresh token (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The access token is invalid or expired.",
+      "cannot_connect": "Unable to connect to the Towngas portal.",
+      "invalid_account": "Company code and account number are required.",
+      "api_error": "The portal returned an error. Try again later."
+    },
+    "abort": {
+      "already_configured": "This gas account is already configured.",
+      "reauth_successful": "Reauthentication succeeded."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "account_balance": {
+        "name": "Account balance"
+      },
+      "arrears": {
+        "name": "Arrears"
+      },
+      "latest_bill": {
+        "name": "Latest bill"
+      },
+      "bill_history": {
+        "name": "Bill history"
+      },
+      "previous_gas_usage": {
+        "name": "Previous gas usage"
+      },
+      "previous_gas_cost": {
+        "name": "Previous gas cost"
+      },
+      "previous_gas_unit_price": {
+        "name": "Previous gas unit price"
+      }
+    }
+  }
+}

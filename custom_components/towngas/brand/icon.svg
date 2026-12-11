@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Towngas gas flame icon">
+  <defs>
+    <linearGradient id="badge" x1="28" y1="24" x2="224" y2="238" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B2B44"/>
+      <stop offset="0.58" stop-color="#075867"/>
+      <stop offset="1" stop-color="#0A7B76"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="128" y1="66" x2="128" y2="210" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E9FFF9"/>
+      <stop offset="0.48" stop-color="#79F2D6"/>
+      <stop offset="1" stop-color="#22C9AE"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="52" y1="32" x2="207" y2="224" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9BFFEA" stop-opacity="0.82"/>
+      <stop offset="0.5" stop-color="#3ADBC1" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#B6FFF1" stop-opacity="0.56"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#001A25" flood-opacity="0.48"/>
+    </filter>
+    <filter id="flameShadow" x="-40%" y="-35%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#001A25" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="58" fill="url(#badge)" filter="url(#shadow)"/>
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M 128 210 C 102 206 82 191 79 166 C 77 143 91 123 104 103 C 110 94 114 82 113 68 C 128 82 139 100 143 120 C 150 110 155 98 154 85 C 176 110 188 136 181 162 C 176 190 154 207 128 210 Z M 128 187 C 113 184 102 173 104 158 C 106 146 118 136 120 121 C 131 133 145 148 147 165 C 149 177 141 186 128 187 Z" fill="url(#flame)" fill-rule="evenodd" filter="url(#flameShadow)"/>
+</svg>
