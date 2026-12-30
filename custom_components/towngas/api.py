@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
+import secrets
+import string
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import aiohttp
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .const import (
     API_PATH,
@@ -27,6 +32,7 @@ from .const import (
     DEFAULT_ORG_CODE,
     HISTORY_PAGE_SIZE,
     OAUTH_PATH,
+    REQUEST_SIGN_KEY_SOURCE,
     SIGN_SALT,
     USER_AGENT,
     WECHAT_CLIENT_ID,
@@ -57,6 +63,12 @@ class TowngasAuthError(TowngasError):
 class TowngasApiError(TowngasError):
     """Raised when the portal returns an application error."""
 
+    def __init__(self, message: str, *, result_code: Any = None) -> None:
+        super().__init__(message)
+        self.result_code = (
+            str(result_code).strip() if result_code not in (None, "") else ""
+        )
+
 
 TokenUpdateCallback = Callable[[str, str, float, int], Awaitable[None]]
 BillUpdateCallback = Callable[[tuple[dict[str, Any], ...]], Awaitable[None]]
@@ -76,6 +88,43 @@ def build_signature(params: Mapping[str, Any]) -> str:
         if key != "sign" and params[key] is not None and params[key] != ""
     )
     return hashlib.md5(f"{raw}{SIGN_SALT}".encode()).hexdigest().upper()
+
+
+def _md5_upper(value: str) -> str:
+    """Return an uppercase MD5 digest."""
+    return hashlib.md5(value.encode()).hexdigest().upper()
+
+
+def request_sign_key() -> str:
+    """Return the H5 v2 request-signing key."""
+    return _md5_upper(REQUEST_SIGN_KEY_SOURCE)
+
+
+def build_v2_signature(
+    timestamp: int,
+    nonce: str,
+    encrypt_data: str = "",
+) -> str:
+    """Return the current H5 GET/POST request signature."""
+    return _md5_upper(f"{encrypt_data}{timestamp}{nonce}{request_sign_key()}")
+
+
+def generate_nonce() -> str:
+    """Return a random 16-character H5 request nonce."""
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(16))
+
+
+def decrypt_v2_payload(encrypt_data: str) -> str:
+    """Decrypt an H5 v2 AES-256-ECB response payload."""
+    encrypted = base64.b64decode(encrypt_data)
+    decryptor = Cipher(
+        algorithms.AES(request_sign_key().encode()),
+        modes.ECB(),
+    ).decryptor()
+    padded = decryptor.update(encrypted) + decryptor.finalize()
+    unpadder = padding.PKCS7(algorithms.AES.block_size).unpadder()
+    return (unpadder.update(padded) + unpadder.finalize()).decode()
 
 
 def extract_auth_code(value: str) -> str:
@@ -119,6 +168,27 @@ def _first_value(data: Mapping[str, Any], *keys: str) -> Any:
         if value not in (None, ""):
             return value
     return None
+
+
+def _clean_identifier(value: Any) -> str:
+    """Return a trimmed identifier suitable for comparisons."""
+    return str(value or "").strip().strip("\"'")
+
+
+def bound_account_matches(
+    account: Mapping[str, Any],
+    *,
+    subs_id: Any = "",
+    subs_code: Any = "",
+) -> bool:
+    """Return whether a discovered account matches stored identifiers."""
+    expected_id = _clean_identifier(subs_id).casefold()
+    expected_code = _clean_identifier(subs_code).casefold()
+    actual_id = _clean_identifier(account.get("subsId")).casefold()
+    actual_code = _clean_identifier(account.get("subsCode")).casefold()
+    if expected_id and actual_id and expected_id == actual_id:
+        return True
+    return bool(expected_code and actual_code and expected_code == actual_code)
 
 
 def _error_message(data: Mapping[str, Any], default: str) -> str:
@@ -170,14 +240,30 @@ def extract_bound_accounts(
     accounts: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in _iter_mappings(response.get("datas")):
-        subs_id = _first_value(item, "subsId", "subsID", "subs_id")
+        subs_id = _first_value(
+            item,
+            "subsId",
+            "subsID",
+            "subsid",
+            "subs_id",
+        )
         if not subs_id:
             continue
-        subs_id_text = str(subs_id)
+        subs_id_text = _clean_identifier(subs_id)
         if subs_id_text in seen:
             continue
-        subs_code = _first_value(item, "subsCode", "subs_code", "accountNo")
+        subs_code = _first_value(
+            item,
+            "subsCode",
+            "subsNo",
+            "subs_code",
+            "accountNo",
+            "customerNo",
+        )
         if not subs_code:
+            continue
+        subs_code_text = _clean_identifier(subs_code)
+        if not subs_code_text:
             continue
         seen.add(subs_id_text)
         subs_name = _first_value(item, "subsName", "subs_name", "name")
@@ -193,11 +279,11 @@ def extract_bound_accounts(
         accounts.append(
             {
                 "subsId": subs_id_text,
-                "subsCode": str(subs_code),
-                "subsName": str(subs_name or ""),
-                "subsAddr": str(subs_addr or ""),
-                "orgId": str(_first_value(item, "orgId", "org_id") or ""),
-                "orgCode": str(_first_value(item, "orgCode", "org_code") or ""),
+                "subsCode": subs_code_text,
+                "subsName": str(subs_name or "").strip(),
+                "subsAddr": str(subs_addr or "").strip(),
+                "orgId": _clean_identifier(_first_value(item, "orgId", "org_id")),
+                "orgCode": _clean_identifier(_first_value(item, "orgCode", "org_code")),
             }
         )
     return accounts
@@ -502,13 +588,21 @@ class TowngasApiClient:
         *,
         with_token: bool = True,
         allow_refresh: bool = True,
+        signature_mode: str = "v2",
     ) -> dict[str, Any]:
         request_params: dict[str, Any] = dict(params or {})
         if with_token:
             await self.async_ensure_token()
 
-        request_params["timestamp"] = int(time.time() * 1000)
-        request_params["sign"] = build_signature(request_params)
+        timestamp = int(time.time() * 1000)
+        request_params["timestamp"] = timestamp
+        if signature_mode == "v2":
+            nonce = generate_nonce()
+            request_params["nonce"] = nonce
+            request_params["sign"] = build_v2_signature(timestamp, nonce)
+        else:
+            request_params["sign"] = build_signature(request_params)
+        request_url = f"{BASE_URL}{API_PATH}{path}?{urlencode(request_params)}"
         headers = {
             "Accept": "application/json, text/plain, */*",
             "User-Agent": USER_AGENT,
@@ -519,8 +613,7 @@ class TowngasApiClient:
         try:
             async with self._session.request(
                 method,
-                f"{BASE_URL}{API_PATH}{path}",
-                params=request_params,
+                request_url,
                 headers=headers,
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
@@ -542,6 +635,7 @@ class TowngasApiClient:
                     params,
                     with_token=with_token,
                     allow_refresh=False,
+                    signature_mode=signature_mode,
                 )
             raise TowngasAuthError("Towngas H5 access token is unauthorized")
 
@@ -553,6 +647,14 @@ class TowngasApiClient:
             ) from err
         if not isinstance(body, dict):
             raise TowngasApiError("Unexpected Towngas H5 portal response")
+        if isinstance(body.get("encryptData"), str):
+            try:
+                decrypted = json.loads(decrypt_v2_payload(body["encryptData"]))
+            except Exception as err:
+                raise TowngasApiError("Unable to decrypt Towngas H5 response") from err
+            if not isinstance(decrypted, dict):
+                raise TowngasApiError("Unexpected decrypted Towngas H5 response")
+            body = decrypted
 
         result_code = str(body.get("resultCode", "")).strip()
         if result_code in AUTH_ERROR_CODES:
@@ -564,6 +666,7 @@ class TowngasApiClient:
                     params,
                     with_token=with_token,
                     allow_refresh=False,
+                    signature_mode=signature_mode,
                 )
             raise TowngasAuthError(
                 str(body.get("resultMsg") or "Towngas H5 access token expired")
@@ -574,7 +677,34 @@ class TowngasApiClient:
                 body,
                 result_code or "Unknown portal error",
             )
-            raise TowngasApiError(f"Towngas H5 API error: {message}")
+            if result_code == "1" and signature_mode == "v2":
+                _LOGGER.debug(
+                    "Towngas v2 signature rejected for %s; "
+                    "retrying legacy signature mode",
+                    path,
+                )
+                return await self._async_request_json(
+                    method,
+                    path,
+                    params,
+                    with_token=with_token,
+                    allow_refresh=allow_refresh,
+                    signature_mode="legacy",
+                )
+            if result_code == "1":
+                _LOGGER.warning(
+                    "Towngas signature rejected: path=%s param_lengths=%s",
+                    path,
+                    {
+                        key: len(str(value))
+                        for key, value in request_params.items()
+                        if key != "sign"
+                    },
+                )
+            raise TowngasApiError(
+                f"Towngas H5 API error: {message}",
+                result_code=result_code,
+            )
         return body
 
     async def async_get_organizations(self) -> dict[str, Any]:
@@ -595,15 +725,17 @@ class TowngasApiClient:
     async def async_query_bound_accounts(
         self,
         org_id: str,
+        *,
+        is_pay: str | None = "N",
     ) -> dict[str, Any]:
         """Return gas accounts bound to the authorized H5 user."""
+        params: dict[str, Any] = {"orgId": org_id}
+        if is_pay:
+            params["isPay"] = is_pay
         return await self._async_request_json(
             "GET",
             "/usersubs/queryBindList",
-            {
-                "isPay": "N",
-                "orgId": org_id,
-            },
+            params,
         )
 
     async def async_discover_accounts(
@@ -641,7 +773,10 @@ class TowngasApiClient:
         error_code = str(datas.get("errorCode") or "").strip()
         if error_code not in {"", "0"}:
             message = datas.get("errorMsg") or datas.get("errorTitle") or error_code
-            raise TowngasApiError(f"Towngas preCheck error: {message}")
+            raise TowngasApiError(
+                f"Towngas preCheck error: {message}",
+                result_code=error_code,
+            )
         return body
 
     async def async_query_history(
@@ -706,21 +841,24 @@ class TowngasApiClient:
             raise TowngasApiError(
                 "The Towngas organization and subscription IDs are required"
             )
-        required_results = await asyncio.gather(
-            self.async_pre_check(self.subs_id),
+        await self.async_pre_check(self.subs_id)
+
+        optional_results = await asyncio.gather(
             self.async_query_history(self.org_id, self.subs_id),
+            self.async_get_gas_step_fee(self.subs_id, self.org_id),
             return_exceptions=True,
         )
-        for result in required_results:
+        for name, result in zip(
+            ("history", "gas price"),
+            optional_results,
+            strict=True,
+        ):
             if isinstance(result, BaseException):
-                raise result
-
-        # Gas price is an optional enhancement: accounts without tier data
-        # should still be able to use the billing sensors.
-        try:
-            await self.async_get_gas_step_fee(self.subs_id, self.org_id)
-        except TowngasError as err:
-            _LOGGER.debug("Towngas gasStepFee unavailable during setup: %s", err)
+                _LOGGER.debug(
+                    "Towngas optional %s validation failed: %s",
+                    name,
+                    result,
+                )
 
     async def async_fetch_snapshot(
         self,

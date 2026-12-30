@@ -10,6 +10,7 @@ WECHAT_CLIENT_ID = "pe92a8wechatSU0105"
 OAUTH_PATH = "/vcc-oauth/oauth/authorize2"
 API_PATH = "/nv1/vcc-cbs"
 SIGN_SALT = "hbasesoft.com-prod"
+REQUEST_SIGN_KEY_SOURCE = "1234567890123456"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "

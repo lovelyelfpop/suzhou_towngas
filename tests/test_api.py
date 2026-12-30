@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import sys
@@ -10,6 +11,10 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 COMPONENT_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "towngas"
 PACKAGE_NAME = "_towngas_api_test"
@@ -47,6 +52,31 @@ class ApiHelperTests(unittest.TestCase):
             ),
             "7BA7B6FB8DD34E61C55AFD8A396516E5",
         )
+
+    def test_build_v2_signature(self) -> None:
+        self.assertEqual(
+            API.request_sign_key(),
+            "ABEAC07D3C28C1BEF9E730002C753ED4",
+        )
+        self.assertEqual(
+            API.build_v2_signature(
+                1797297147690,
+                "CodexSignTest1234",
+            ),
+            "2CD94F570A5EF0AE658B5A4C708D5664",
+        )
+
+    def test_decrypt_v2_response_payload(self) -> None:
+        plaintext = '{"resultCode":"0","datas":{"value":"测试"}}'
+        padder = padding.PKCS7(algorithms.AES.block_size).padder()
+        padded = padder.update(plaintext.encode()) + padder.finalize()
+        encryptor = Cipher(
+            algorithms.AES(API.request_sign_key().encode()),
+            modes.ECB(),
+        ).encryptor()
+        encrypted = encryptor.update(padded) + encryptor.finalize()
+        encoded = base64.b64encode(encrypted).decode()
+        self.assertEqual(API.decrypt_v2_payload(encoded), plaintext)
 
     def test_extract_auth_code_from_url_and_raw_value(self) -> None:
         self.assertEqual(
@@ -87,8 +117,8 @@ class ApiHelperTests(unittest.TestCase):
             {
                 "datas": [
                     {
-                        "subsId": "subs-1",
-                        "subsCode": "1400147431",
+                        "subsId": " subs-1 ",
+                        "subsCode": " 1400147431 ",
                         "subsName": "张三",
                         "desplayAddr": "苏州工业园区",
                     },
@@ -106,8 +136,37 @@ class ApiHelperTests(unittest.TestCase):
             }
         )
         self.assertEqual(len(accounts), 2)
+        self.assertEqual(accounts[0]["subsId"], "subs-1")
+        self.assertEqual(accounts[0]["subsCode"], "1400147431")
         self.assertEqual(accounts[0]["subsAddr"], "苏州工业园区")
         self.assertEqual(accounts[1]["subsId"], "subs-2")
+
+    def test_bound_account_matches_normalizes_identifier_format(self) -> None:
+        account = {
+            "subsId": " Subs-AbC123 ",
+            "subsCode": '"001400147431"',
+        }
+        self.assertTrue(
+            API.bound_account_matches(
+                account,
+                subs_id="subs-abc123",
+                subs_code="",
+            )
+        )
+        self.assertTrue(
+            API.bound_account_matches(
+                account,
+                subs_id="different-id",
+                subs_code="001400147431",
+            )
+        )
+        self.assertFalse(
+            API.bound_account_matches(
+                account,
+                subs_id="different-id",
+                subs_code="999999",
+            )
+        )
 
     def test_apply_token_response_preserves_existing_refresh_token(self) -> None:
         client = API.TowngasApiClient(
@@ -173,13 +232,116 @@ class _RoutingSession:
                 **kwargs,
             }
         )
+        request_path = url.split("?", 1)[0]
         for suffix, responses in self.routes.items():
-            if url.endswith(suffix):
+            if request_path.endswith(suffix):
                 return responses.pop(0)
         raise AssertionError(f"Unexpected URL: {url}")
 
 
 class ApiAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_v2_signature_failure_falls_back_to_legacy(self) -> None:
+        session = _RoutingSession(
+            {
+                "/charge/preCheck": [
+                    _FakeResponse(
+                        {
+                            "resultCode": "1",
+                            "resultMsg": "验签失败",
+                        }
+                    ),
+                    _FakeResponse(
+                        {
+                            "resultCode": "0",
+                            "datas": {
+                                "subsCode": "1400147431",
+                                "savingSum": "20.00",
+                            },
+                        }
+                    ),
+                ]
+            }
+        )
+        client = API.TowngasApiClient(
+            session,
+            access_token="valid-access",
+            refresh_token="valid-refresh",
+            token_create_time=time.time(),
+            token_expires_in=7200,
+        )
+        body = await client.async_pre_check("subs-1")
+        self.assertEqual(body["datas"]["savingSum"], "20.00")
+        calls = [
+            call
+            for call in session.calls
+            if call["url"].split("?", 1)[0].endswith("/charge/preCheck")
+        ]
+        self.assertEqual(len(calls), 2)
+        self.assertIn("nonce", parse_qs(urlsplit(calls[0]["url"]).query))
+        self.assertNotIn(
+            "nonce",
+            parse_qs(urlsplit(calls[1]["url"]).query),
+        )
+
+    async def test_validation_requires_precheck_but_not_history_or_price(self) -> None:
+        session = _RoutingSession(
+            {
+                "/charge/preCheck": [
+                    _FakeResponse(
+                        {
+                            "resultCode": "0",
+                            "datas": {
+                                "subsCode": "1400147431",
+                                "savingSum": "20.00",
+                            },
+                        }
+                    )
+                ],
+                "/charge/queryHistoryFee": [_FakeResponse({}, status=503)],
+                "/charge/gasStepFee": [_FakeResponse({}, status=503)],
+            }
+        )
+        client = API.TowngasApiClient(
+            session,
+            access_token="valid-access",
+            refresh_token="valid-refresh",
+            token_create_time=time.time(),
+            token_expires_in=7200,
+            org_id="org-1",
+            org_code="SU0105",
+            subs_id="subs-1",
+            subs_code="1400147431",
+        )
+
+        await client.async_validate()
+
+    async def test_precheck_error_preserves_business_error_code(self) -> None:
+        session = _RoutingSession(
+            {
+                "/charge/preCheck": [
+                    _FakeResponse(
+                        {
+                            "resultCode": "0",
+                            "datas": {
+                                "errorCode": "2000E5",
+                                "errorMsg": "用户无权限",
+                            },
+                        }
+                    )
+                ]
+            }
+        )
+        client = API.TowngasApiClient(
+            session,
+            access_token="valid-access",
+            refresh_token="valid-refresh",
+            token_create_time=time.time(),
+            token_expires_in=7200,
+        )
+        with self.assertRaises(API.TowngasApiError) as raised:
+            await client.async_pre_check("subs-1")
+        self.assertEqual(raised.exception.result_code, "2000E5")
+
     async def test_expired_business_token_refreshes_and_retries(self) -> None:
         session = _RoutingSession(
             {
@@ -236,7 +398,9 @@ class ApiAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.refresh_token, "new-refresh")
         self.assertEqual(updates[0][0:2], ("new-access", "new-refresh"))
         pre_check_calls = [
-            call for call in session.calls if call["url"].endswith("/charge/preCheck")
+            call
+            for call in session.calls
+            if call["url"].split("?", 1)[0].endswith("/charge/preCheck")
         ]
         self.assertEqual(
             pre_check_calls[0]["headers"]["Authorization"],
@@ -246,7 +410,8 @@ class ApiAsyncTests(unittest.IsolatedAsyncioTestCase):
             pre_check_calls[1]["headers"]["Authorization"],
             "Bearer new-access",
         )
-        self.assertIn("sign", pre_check_calls[1]["params"])
+        retry_query = parse_qs(urlsplit(pre_check_calls[1]["url"]).query)
+        self.assertIn("sign", retry_query)
 
     async def test_fetch_snapshot_uses_precheck_and_history(self) -> None:
         saved_bills: list[tuple[dict[str, Any], ...]] = []

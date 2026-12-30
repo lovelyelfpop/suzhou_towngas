@@ -44,9 +44,16 @@
           "auth_code": "最终跳转地址或 authCode"
         }
       },
+      "reauth_account": {
+        "title": "选择已绑定户号",
+        "description": "原户号没有按默认标识匹配，请从“{organisation}”的已绑定户号中确认需要恢复的账户。",
+        "data": {
+          "subs_id": "燃气户号"
+        }
+      },
       "reauth_manual": {
         "title": "确认重新授权的户号",
-        "description": "未能从绑定列表匹配原户号，请确认户号内部 ID 和燃气户号。",
+        "description": "未能自动读取绑定户号列表，请确认户号内部 ID 和燃气户号。",
         "data": {
           "subs_id": "户号内部 ID（subsId）",
           "subs_code": "燃气户号（subsCode）"

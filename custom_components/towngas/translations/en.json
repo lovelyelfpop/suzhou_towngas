@@ -44,9 +44,16 @@
           "auth_code": "Final redirect URL or authCode"
         }
       },
+      "reauth_account": {
+        "title": "Select a bound gas account",
+        "description": "The original account was not matched by its default identifiers. Select the account to restore from the accounts bound at {organisation}.",
+        "data": {
+          "subs_id": "Gas account"
+        }
+      },
       "reauth_manual": {
         "title": "Confirm the reauthorized account",
-        "description": "The original account could not be matched automatically. Confirm its internal account ID and gas account number.",
+        "description": "The bound account list could not be read automatically. Confirm the internal account ID and gas account number.",
         "data": {
           "subs_id": "Internal account ID (subsId)",
           "subs_code": "Gas account number (subsCode)"

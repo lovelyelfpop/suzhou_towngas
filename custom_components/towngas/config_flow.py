@@ -25,6 +25,7 @@ from .api import (
     TowngasAuthError,
     TowngasConnectionError,
     TowngasError,
+    bound_account_matches,
     extract_bound_accounts,
     extract_organizations,
 )
@@ -62,6 +63,25 @@ def _account_label(account: dict[str, str]) -> str:
     ]
     label = " · ".join(part for part in parts if part)
     return label or account["subsId"]
+
+
+def _validation_error_key(err: TowngasApiError) -> str:
+    """Map explicit account/permission failures without hiding other errors."""
+    code = err.result_code.upper()
+    message = str(err)
+    if code == "2000E5" or any(
+        keyword in message
+        for keyword in (
+            "户号不存在",
+            "没有该户号",
+            "无权限",
+            "没有权限",
+            "permission",
+            "not found",
+        )
+    ):
+        return "invalid_account"
+    return "api_error"
 
 
 class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -140,6 +160,11 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         auth_code: str,
     ) -> None:
         """Exchange a pasted callback code and discover bound accounts."""
+        await self._exchange_tokens(auth_code)
+        self._accounts = await self._discover_accounts(self._organization)
+
+    async def _exchange_tokens(self, auth_code: str) -> None:
+        """Resolve the organization and exchange a pasted callback code."""
         api = self._new_api()
         org_response = await api.async_get_organizations()
         organizations = extract_organizations(org_response)
@@ -154,25 +179,45 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._token_state = api.token_data
         self._organization = organization
 
-        try:
-            bind_response = await api.async_query_bound_accounts(organization["orgId"])
-        except TowngasAuthError:
-            raise
-        except TowngasError as err:
-            _LOGGER.warning(
-                "Unable to auto-discover Towngas bound accounts: %s",
-                err,
+    async def _discover_accounts(
+        self,
+        organization: dict[str, str],
+    ) -> list[dict[str, str]]:
+        """Try both known queryBindList variants and normalize the result."""
+        api = self._new_api()
+        for is_pay in ("N", None):
+            try:
+                bind_response = await api.async_query_bound_accounts(
+                    organization["orgId"],
+                    is_pay=is_pay,
+                )
+            except TowngasError as err:
+                _LOGGER.warning(
+                    "Towngas account discovery variant isPay=%s failed: %s",
+                    is_pay,
+                    err,
+                )
+                continue
+            finally:
+                self._token_state = api.token_data
+
+            accounts = extract_bound_accounts(bind_response)
+            _LOGGER.debug(
+                "Towngas account discovery isPay=%s returned %d account(s), "
+                "resultCode=%s, datas_type=%s",
+                is_pay,
+                len(accounts),
+                bind_response.get("resultCode"),
+                type(bind_response.get("datas")).__name__,
             )
-            self._accounts = []
-        else:
-            self._accounts = extract_bound_accounts(bind_response)
-            for account in self._accounts:
-                if not account.get("orgId"):
-                    account["orgId"] = organization["orgId"]
-                if not account.get("orgCode"):
-                    account["orgCode"] = organization["orgCode"]
-        finally:
-            self._token_state = api.token_data
+            if accounts:
+                for account in accounts:
+                    if not account.get("orgId"):
+                        account["orgId"] = organization["orgId"]
+                    if not account.get("orgCode"):
+                        account["orgCode"] = organization["orgCode"]
+                return accounts
+        return []
 
     async def async_step_user(
         self,
@@ -312,8 +357,12 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except TowngasConnectionError:
             return None, {"base": "cannot_connect"}
         except TowngasApiError as err:
-            _LOGGER.debug("Towngas account validation failed: %s", err)
-            return None, {"base": "invalid_account"}
+            _LOGGER.warning(
+                "Towngas account validation failed: code=%s message=%s",
+                err.result_code or "n/a",
+                err,
+            )
+            return None, {"base": _validation_error_key(err)}
 
         org_code = api.org_code
         subs_code = api.subs_code
@@ -374,7 +423,7 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         if user_input is not None:
             try:
-                await self._exchange_and_discover(user_input[CONF_AUTH_CODE])
+                await self._exchange_tokens(user_input[CONF_AUTH_CODE])
             except TowngasAuthError:
                 errors["base"] = "invalid_auth"
             except TowngasConnectionError:
@@ -383,16 +432,55 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.debug("Towngas reauth discovery failed: %s", err)
                 errors["base"] = "api_error"
             else:
+                existing_account = {
+                    "subsId": str(entry.data.get(CONF_SUBS_ID, "")).strip(),
+                    "subsCode": str(entry.data.get(CONF_SUBS_CODE, "")).strip(),
+                    "orgId": str(
+                        self._organization.get("orgId")
+                        or entry.data.get(CONF_ORG_ID)
+                        or ""
+                    ).strip(),
+                    "orgCode": str(
+                        self._organization.get("orgCode")
+                        or entry.data.get(CONF_ORG_CODE)
+                        or DEFAULT_ORG_CODE
+                    ).strip(),
+                    "accountName": entry.data.get(CONF_ACCOUNT_NAME, ""),
+                }
+
+                # Reauthentication is primarily a token replacement for the
+                # same account. Validate the stored IDs directly before relying
+                # on queryBindList, whose response shape can vary over time.
+                if existing_account["subsId"] and existing_account["orgId"]:
+                    result, direct_errors = await self._async_finish_reauth(
+                        existing_account
+                    )
+                    if result is not None:
+                        return result
+                    if direct_errors.get("base") in {
+                        "cannot_connect",
+                        "invalid_auth",
+                        "api_error",
+                    }:
+                        errors.update(direct_errors)
+                        return self.async_show_form(
+                            step_id="reauth_token",
+                            description_placeholders=(self._oauth_placeholders()),
+                            data_schema=vol.Schema({vol.Required(CONF_AUTH_CODE): str}),
+                            errors=errors,
+                        )
+
+                self._accounts = await self._discover_accounts(self._organization)
                 existing_subs_id = entry.data.get(CONF_SUBS_ID)
                 existing_subs_code = entry.data.get(CONF_SUBS_CODE)
                 matched = next(
                     (
                         account
                         for account in self._accounts
-                        if (existing_subs_id and account["subsId"] == existing_subs_id)
-                        or (
-                            existing_subs_code
-                            and account.get("subsCode") == existing_subs_code
+                        if bound_account_matches(
+                            account,
+                            subs_id=existing_subs_id,
+                            subs_code=existing_subs_code,
                         )
                     ),
                     None,
@@ -401,6 +489,8 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     result, errors = await self._async_finish_reauth(matched)
                     if result is not None:
                         return result
+                elif self._accounts:
+                    return await self.async_step_reauth_account()
                 else:
                     return await self.async_step_reauth_manual()
 
@@ -412,6 +502,48 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_AUTH_CODE): str,
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reauth_account(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> config_entries.ConfigFlowResult:
+        """Let the user choose the existing account from discovered accounts."""
+        errors: dict[str, str] = {}
+        accounts_by_id = {account["subsId"]: account for account in self._accounts}
+        if user_input is not None:
+            account = accounts_by_id.get(user_input[CONF_SUBS_ID])
+            if account is None:
+                errors["base"] = "invalid_account"
+            else:
+                result, errors = await self._async_finish_reauth(account)
+                if result is not None:
+                    return result
+
+        return self.async_show_form(
+            step_id="reauth_account",
+            description_placeholders={
+                "organisation": self._organization.get("orgName")
+                or self._organization.get("shortName")
+                or "苏州港华燃气",
+            },
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SUBS_ID): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=account["subsId"],
+                                    label=_account_label(account),
+                                )
+                                for account in self._accounts
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
                 }
             ),
             errors=errors,
@@ -473,8 +605,13 @@ class TowngasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return None, {"base": "invalid_auth"}
         except TowngasConnectionError:
             return None, {"base": "cannot_connect"}
-        except TowngasApiError:
-            return None, {"base": "invalid_account"}
+        except TowngasApiError as err:
+            _LOGGER.warning(
+                "Towngas reauth validation failed: code=%s message=%s",
+                err.result_code or "n/a",
+                err,
+            )
+            return None, {"base": _validation_error_key(err)}
 
         new_data = {
             **entry.data,
